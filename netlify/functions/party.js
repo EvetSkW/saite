@@ -28,6 +28,9 @@ const getStoreInstance = () => {
 };
 
 const partyKey = code => `party:${code}`;
+const markersKey = code => `markers:${code}`;
+
+const markerReadOptions = { type: "json", consistency: "strong" };
 
 const numberOrZero = value => {
   const number = Number(value);
@@ -46,21 +49,60 @@ const normalizeParty = party => ({
   markers: Array.isArray(party.markers) ? party.markers : []
 });
 
+const mergeMarkers = (...groups) => {
+  const markers = new Map();
+  for (const group of groups) {
+    if (!Array.isArray(group)) continue;
+    for (const marker of group) {
+      if (!marker || typeof marker !== "object") continue;
+      markers.set(String(marker.id || JSON.stringify(marker)), marker);
+    }
+  }
+  return [...markers.values()];
+};
+
 const getParty = async code => {
   if (!code) return null;
-  const party = await getStoreInstance().get(partyKey(code), {
-    type: "json",
-    consistency: "strong"
+  const store = getStoreInstance();
+  const [party, markerState] = await Promise.all([
+    store.get(partyKey(code), markerReadOptions),
+    store.get(markersKey(code), markerReadOptions)
+  ]);
+  if (!party) return null;
+  const storedMarkers = Array.isArray(markerState) ? markerState : markerState?.markers;
+  return normalizeParty({
+    ...party,
+    markers: mergeMarkers(party.markers, storedMarkers)
   });
-  return party ? normalizeParty(party) : null;
 };
 
 const saveParty = async party => {
   await getStoreInstance().setJSON(partyKey(party.code), party);
 };
 
+const addMarker = async (code, party, marker) => {
+  const store = getStoreInstance();
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const state = await store.getWithMetadata(markersKey(code), markerReadOptions);
+    const stateMarkers = state
+      ? (Array.isArray(state.data) ? state.data : state.data?.markers)
+      : null;
+    const current = state ? mergeMarkers(party.markers, stateMarkers) : party.markers;
+    const next = activeMarkers({ markers: current }).concat(marker).slice(-MAX_MARKERS);
+    const options = state?.etag ? { onlyIfMatch: state.etag } : { onlyIfNew: true };
+    const result = await store.setJSON(markersKey(code), { code, markers: next }, options);
+    if (result?.modified !== false) return;
+  }
+  throw new Error("Could not save marker");
+};
+
+const deleteMarkers = async code => {
+  await getStoreInstance().delete(markersKey(code));
+};
+
 const deleteParty = async code => {
-  await getStoreInstance().delete(partyKey(code));
+  const store = getStoreInstance();
+  await Promise.all([store.delete(partyKey(code)), store.delete(markersKey(code))]);
 };
 
 const activeMarkers = party => {
@@ -143,6 +185,7 @@ const createParty = async body => {
     markers: []
   };
 
+  await deleteMarkers(code);
   await saveParty(party);
   return json({ success: true, code, party });
 };
@@ -206,8 +249,7 @@ const placeMarker = async (code, body) => {
     durationMs: durationSeconds * 1000
   };
 
-  party.markers = activeMarkers(party).concat(marker).slice(-MAX_MARKERS);
-  await saveParty(party);
+  await addMarker(code, party, marker);
   return json({ success: true, marker });
 };
 
