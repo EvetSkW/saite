@@ -80,6 +80,21 @@ const saveParty = async party => {
   await getStoreInstance().setJSON(partyKey(party.code), party);
 };
 
+const updateParty = async (code, updater) => {
+  const store = getStoreInstance();
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const state = await store.getWithMetadata(partyKey(code), markerReadOptions);
+    if (!state) return { notFound: true };
+    const party = normalizeParty(state.data);
+    const accepted = await updater(party);
+    if (accepted === false) return { rejected: true, party };
+    const options = state.etag ? { onlyIfMatch: state.etag } : { onlyIfNew: true };
+    const result = await store.setJSON(partyKey(code), party, options);
+    if (result?.modified !== false) return { party };
+  }
+  throw new Error("Could not update party");
+};
+
 const addMarker = async (code, party, marker) => {
   const store = getStoreInstance();
   for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -191,19 +206,15 @@ const createParty = async body => {
 };
 
 const joinParty = async (code, body) => {
+  const updated = await updateParty(code, party => {
+    if (findMemberIndex(party, body) < 0 && party.members.length >= MAX_MEMBERS) return false;
+    return updatePartyMember(party, body);
+  });
+  if (updated.notFound) return json({ success: false, error: "Party not found" }, 404);
+  if (updated.rejected) return json({ success: false, error: "Party is full" }, 409);
+
   const party = await getParty(code);
   if (!party) return json({ success: false, error: "Party not found" }, 404);
-
-  const index = findMemberIndex(party, body);
-  if (index < 0 && party.members.length >= MAX_MEMBERS) {
-    return json({ success: false, error: "Party is full" }, 409);
-  }
-
-  if (!updatePartyMember(party, body)) {
-    return json({ success: false, error: "Party is full" }, 409);
-  }
-
-  await saveParty(party);
   return json({
     success: true,
     leader: party.leader,
@@ -213,12 +224,13 @@ const joinParty = async (code, body) => {
 };
 
 const syncParty = async (code, body) => {
+  const updated = await updateParty(code, party => updatePartyMember(party, body));
+  if (updated.notFound) return json({ success: false, disbanded: true }, 404);
+  if (updated.rejected) return json({ success: false, error: "Party is full" }, 409);
+
   const party = await getParty(code);
   if (!party) return json({ success: false, disbanded: true }, 404);
-
-  updatePartyMember(party, body);
   activeMarkers(party);
-  await saveParty(party);
 
   return json({
     success: true,
