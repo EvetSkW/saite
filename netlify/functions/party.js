@@ -359,7 +359,9 @@ export default async function handler(req, context) {
       default:
         return json({ success: false, error: "Unknown endpoint" }, 404);
     }
-  } catch {
+  } catch (error) {
+    console.error("Party function error:", error instanceof Error ? error.message : String(error));
+    if (error instanceof Error && error.stack) console.error(error.stack);
     return json({ success: false, error: "Internal server error" }, 500);
   }
 }
