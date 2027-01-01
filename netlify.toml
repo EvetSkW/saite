@@ -1,0 +1,8 @@
+[functions]
+  directory = "netlify/functions"
+
+[[redirects]]
+  from = "/api/v1/party/:endpoint"
+  to = "/.netlify/functions/party?endpoint=:endpoint"
+  status = 200
+  force = true
