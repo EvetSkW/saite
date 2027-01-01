@@ -3,6 +3,8 @@ import { getStore } from "@netlify/blobs";
 const STORE_NAME = "skuik-party";
 const MAX_MEMBERS = 10;
 const MAX_MARKERS = 50;
+const WATCH_TIMEOUT_MS = 15000;
+const WATCH_POLL_MS = 500;
 
 let store;
 
@@ -31,6 +33,7 @@ const partyKey = code => `party:${code}`;
 const markersKey = code => `markers:${code}`;
 
 const markerReadOptions = { type: "json", consistency: "strong" };
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const numberOrZero = value => {
   const number = Number(value);
@@ -74,6 +77,24 @@ const getParty = async code => {
     ...party,
     markers: mergeMarkers(party.markers, storedMarkers)
   });
+};
+
+const getPartyWatchState = async code => {
+  if (!code) return null;
+  const store = getStoreInstance();
+  const [party, markerState] = await Promise.all([
+    store.get(partyKey(code), markerReadOptions),
+    store.getWithMetadata(markersKey(code), markerReadOptions)
+  ]);
+  if (!party) return null;
+  const storedMarkers = Array.isArray(markerState?.data) ? markerState.data : markerState?.data?.markers;
+  return {
+    party: normalizeParty({
+      ...party,
+      markers: mergeMarkers(party.markers, storedMarkers)
+    }),
+    markerETag: markerState?.etag || ""
+  };
 };
 
 const saveParty = async party => {
@@ -265,6 +286,33 @@ const placeMarker = async (code, body) => {
   return json({ success: true, marker });
 };
 
+const watchParty = async (code, body) => {
+  let state = await getPartyWatchState(code);
+  if (!state) return json({ success: false, disbanded: true }, 404);
+  if (findMemberIndex(state.party, body) < 0) {
+    return json({ success: false, error: "Not a party member" }, 403);
+  }
+
+  const hasCursor = typeof body.lastMarkerETag === "string";
+  if (!hasCursor || body.lastMarkerETag !== state.markerETag) {
+    return json({ success: true, changed: true, markerETag: state.markerETag });
+  }
+
+  const started = Date.now();
+  let lastEtag = state.markerETag;
+  while (Date.now() - started < WATCH_TIMEOUT_MS) {
+    await wait(WATCH_POLL_MS);
+    state = await getPartyWatchState(code);
+    if (!state) return json({ success: false, disbanded: true }, 404);
+    if (state.markerETag !== lastEtag) {
+      return json({ success: true, changed: true, markerETag: state.markerETag });
+    }
+    lastEtag = state.markerETag;
+  }
+
+  return json({ success: true, timeout: true, markerETag: state.markerETag });
+};
+
 const leaveParty = async (code, body) => {
   const party = await getParty(code);
   if (!party) return json({ success: true, disbanded: true });
@@ -350,6 +398,8 @@ export default async function handler(req, context) {
         return await joinParty(body.code, body);
       case "sync":
         return await syncParty(body.code, body);
+      case "watch":
+        return await watchParty(body.code, body);
       case "marker":
         return await placeMarker(body.code, body);
       case "leave":

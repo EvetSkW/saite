@@ -9,6 +9,7 @@ Supported endpoints:
 - `POST /api/v1/party/create`
 - `POST /api/v1/party/join`
 - `POST /api/v1/party/sync`
+- `POST /api/v1/party/watch`
 - `POST /api/v1/party/marker`
 - `POST /api/v1/party/leave`
 - `POST /api/v1/party/clear`
